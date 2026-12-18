@@ -1,12 +1,12 @@
 # Claudito
 
-This project is a docker container for running [Claude Code](https://docs.claude.com/claude-code) in a sandbox, so it can't access your data outside of your working directory, your SSH keys, or anything else.
+This project is a container for running [Claude Code](https://docs.claude.com/claude-code) in a sandbox, so it can't access your data outside of your working directory, your SSH keys, or anything else.
 
 (Claudito, as in Little Claude, because it's Claude playing in a sandbox... get it?)
 
 ## Prerequisites
 
-- [Docker](https://docs.docker.com/get-docker/) installed and running
+- [Podman](https://podman.io/docs/installation) 4.3 or later, running rootless (on macOS/Windows, a running `podman machine`)
 - A [Claude Code account](https://claude.ai/) with API access
 
 ## Quick Start
@@ -24,7 +24,7 @@ Change to your project's folder and run claudito:
 claudito
 ```
 
-That's it! The first run will automatically pull the Docker image and start Claude Code in your current directory.
+That's it! The first run will automatically pull the container image and start Claude Code in your current directory.
 
 ## Usage
 
@@ -65,8 +65,12 @@ claudito --volume /extra/data:/data -- --help
 
 **Note:** The `--volume` flag is a claudito option and must come before any Claude Code arguments. Use `--` to explicitly separate claudito options from Claude Code arguments if needed.
 
+## File Ownership
+
+Claudito runs the container with `--userns=keep-id:uid=1000,gid=1000`, which maps your host user to the `claudito` user (UID/GID 1000) inside the container. Files Claude creates in your working directory are owned by you on the host, whatever your host UID is.
+
 ## Authentication
 
 Claude Code requires authentication with your Anthropic API key. On first run, Claude Code will guide you through the authentication process.
 
-Your credentials are stored in a Docker named volume (`claudito-config`) that persists across container runs. This is completely separate from any Claude Code installation you may have on your host system.
+Your credentials are stored in a Podman named volume (`claudito-home`) that persists across container runs. This is completely separate from any Claude Code installation you may have on your host system.

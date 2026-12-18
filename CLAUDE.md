@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Claudito is a Docker container that runs Claude Code in a sandboxed environment. The project consists of:
 
 - **Dockerfile**: Multi-architecture Ubuntu 24.04 image with comprehensive development tooling
-- **claudito script**: Bash wrapper that runs the Docker container with proper volume mounts and security settings
+- **claudito script**: Bash wrapper that runs the container with Podman, with proper volume mounts and security settings
 - **GitHub Actions workflow**: Automated builds on push and daily cron (2 AM UTC) to capture latest Claude Code versions
 
 ## Key Architecture
@@ -23,13 +23,13 @@ The Dockerfile builds a minimal development environment with:
 
 **Additional languages**: Users can install other language runtimes as needed using `sudo apt install` (e.g., `golang-go`, `rustc`, `openjdk-21-jdk`, `ruby`, `php-cli`)
 
-**Security model**: The container runs as unprivileged user `claudito` (UID 1000) with sudo access. The wrapper script applies security restrictions via Docker flags (--cap-drop=ALL with selective cap-add).
+**Security model**: The container runs as unprivileged user `claudito` (UID 1000) with sudo access. The wrapper script applies security restrictions via Podman flags (--cap-drop=ALL with selective cap-add) and runs with `--userns=keep-id:uid=1000,gid=1000` so the host user maps to `claudito` and files written to bind mounts are owned by the host user.
 
 ### Volume Mounts
 
 The `claudito` script uses:
 1. **Working directory**: `$(pwd)` → `/src` in container (read-write bind mount)
-2. **Claude Code data**: Docker named volume `claudito-config` → `/home/claudito/.claude` (to persist authentication, project state, and todos)
+2. **Claude Code data**: Podman named volume `claudito-config` → `/home/claudito/.claude` (to persist authentication, project state, and todos)
 
 Using a named volume for configuration ensures reliable persistence across all platforms (especially Docker Desktop) and avoids file synchronization issues with bind mounts.
 
@@ -113,8 +113,8 @@ The project uses two separate workflows for clarity:
 
 ### Updating the claudito Script
 
-The script uses `exec` to replace itself with the Docker process, ensuring signals pass through correctly. Any changes should preserve:
-- Docker health checks
+The script uses `exec` to replace itself with the Podman process, ensuring signals pass through correctly. Any changes should preserve:
+- `--userns=keep-id` on every `podman run` (including the account-check runs, so files in the home volume keep consistent ownership)
 - Security options (--cap-drop=ALL with selective cap-add)
 
 ### Testing Multi-Architecture Builds

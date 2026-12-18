@@ -1,16 +1,23 @@
 #!/bin/bash
 
-# Claudito - Docker wrapper for Claude Code
+# Claudito - Podman wrapper for Claude Code
 # https://github.com/micahflee/claudito
 
 set -e
 
 # Configuration
 VERSION="0.1"
-IMAGE_NAME="micahflee/claudito:latest"
+# Fully qualified so Podman doesn't have to resolve a short name
+IMAGE_NAME="docker.io/micahflee/claudito:latest"
 WORK_DIR="/src"
 CONTAINER_HOME_DIR="/home/claudito"
 VOLUME_NAME="claudito-home"
+# UID/GID of the claudito user inside the image. With --userns=keep-id your
+# host user is mapped to this UID/GID, so files written in the container are
+# owned by you on the host.
+CONTAINER_UID=1000
+CONTAINER_GID=1000
+USERNS="keep-id:uid=$CONTAINER_UID,gid=$CONTAINER_GID"
 
 # Colors for output
 RED='\033[0;31m'
@@ -50,7 +57,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --help|-h)
-            echo "Claudito - Docker wrapper for Claude Code"
+            echo "Claudito - Podman wrapper for Claude Code"
             echo ""
             echo "Usage: claudito [OPTIONS] [CLAUDE_ARGS...]"
             echo ""
@@ -81,32 +88,33 @@ done
 # Display version
 info "Claudito version $VERSION"
 
-# Check if Docker is installed
-if ! command -v docker &> /dev/null; then
-    error "Docker is not installed or not in PATH"
-    error "Please install Docker: https://docs.docker.com/get-docker/"
+# Check if Podman is installed
+if ! command -v podman &> /dev/null; then
+    error "Podman is not installed or not in PATH"
+    error "Please install Podman: https://podman.io/docs/installation"
     exit 1
 fi
 
-# Check if Docker daemon is running
-if ! docker info &> /dev/null; then
-    error "Docker daemon is not running"
-    error "Please start Docker and try again"
+# Check that Podman is usable (on macOS/Windows this needs a running machine)
+if ! podman info &> /dev/null; then
+    error "Podman is not working (run 'podman info' for details)"
+    error "On macOS/Windows, start the VM with 'podman machine start'"
     exit 1
 fi
 
 # Pull latest image
 info "Pulling latest $IMAGE_NAME image..."
-docker pull "$IMAGE_NAME"
+podman pull "$IMAGE_NAME"
 
 # Get the current directory
 CURRENT_DIR="$(pwd)"
 
 # Run the container with security restrictions
 info "Starting Claude Code in container..."
-exec docker run \
+exec podman run \
     --rm \
     -it \
+    --userns="$USERNS" \
     --security-opt=no-new-privileges \
     --cap-drop=ALL \
     --cap-add=CHOWN \
