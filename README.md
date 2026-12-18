@@ -73,4 +73,6 @@ Claudito runs the container with `--userns=keep-id:uid=1000,gid=1000`, which map
 
 Claude Code requires authentication with your Anthropic API key. On first run, Claude Code will guide you through the authentication process.
 
+Before each session, claudito shows which Claude account is signed in (email, organization and plan) and asks you to confirm it. Answer `y` (or press Enter) to continue, `n` to quit, or `l` to log out so Claude Code asks you to sign in again. Pass `--yes` (or `-y`) to skip the prompt. Claudito also skips it when stdin isn't a terminal or when no account is signed in.
+
 Your credentials are stored in a Podman named volume (`claudito-home`) that persists across container runs. This is completely separate from any Claude Code installation you may have on your host system.

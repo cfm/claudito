@@ -40,6 +40,7 @@ error() {
 
 # Parse claudito-specific arguments
 ADDITIONAL_VOLUMES=()
+CHECK_ACCOUNT=1
 CLAUDE_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -56,6 +57,10 @@ while [[ $# -gt 0 ]]; do
             ADDITIONAL_VOLUMES+=("-v" "$2")
             shift 2
             ;;
+        --yes|-y)
+            CHECK_ACCOUNT=0
+            shift
+            ;;
         --help|-h)
             echo "Claudito - Podman wrapper for Claude Code"
             echo ""
@@ -67,6 +72,7 @@ while [[ $# -gt 0 ]]; do
             echo "  -V, --volume HOST:CONTAINER[:OPTIONS]"
             echo "                          Mount additional volume (can be used multiple times)"
             echo "                          Example: --volume /host/data:/container/data:ro"
+            echo "  -y, --yes               Skip the prompt confirming which Claude account is signed in"
             echo ""
             echo "All other arguments are passed to Claude Code in the container."
             exit 0
@@ -108,6 +114,66 @@ podman pull "$IMAGE_NAME"
 
 # Get the current directory
 CURRENT_DIR="$(pwd)"
+
+# Confirm which Claude account is signed in before starting. Only asks when
+# stdin is a terminal; if nobody is signed in, Claude Code's own login flow runs.
+# Runs a bash script (passed on stdin) in a throwaway container that shares the
+# home volume, so it sees the same login as the main container.
+run_in_container() {
+    podman run \
+        --rm \
+        -i \
+        --userns="$USERNS" \
+        --security-opt=no-new-privileges \
+        --cap-drop=ALL \
+        -v "$VOLUME_NAME:$CONTAINER_HOME_DIR" \
+        --entrypoint bash \
+        "$IMAGE_NAME" \
+        -s
+}
+
+if [[ "$CHECK_ACCOUNT" == 1 && -t 0 ]]; then
+    # Prints one line: "true|false<TAB>account description"
+    ACCOUNT_INFO="$(run_in_container <<'CHECK_ACCOUNT' || true
+claude auth status --json 2>/dev/null | jq -r '
+    [ (.loggedIn // false | tostring),
+      ( if .email then
+          .email
+          + (if .orgName then " (org: \(.orgName))" else "" end)
+          + (if .subscriptionType then ", \(.subscriptionType) plan" else "" end)
+        else "auth method: \(.authMethod // "unknown")" end ) ] | @tsv'
+CHECK_ACCOUNT
+)"
+    LOGGED_IN="${ACCOUNT_INFO%%$'\t'*}"
+    ACCOUNT_DESC="${ACCOUNT_INFO#*$'\t'}"
+
+    if [[ "$LOGGED_IN" == "true" ]]; then
+        info "Signed in to Claude as: $ACCOUNT_DESC"
+        while true; do
+            read -r -p "$(echo -e "${GREEN}[claudito]${NC}") Is this the right account? [Y]es / [n]o, quit / [l]og out and sign in again: " REPLY
+            case "${REPLY,,}" in
+                ""|y|yes)
+                    break
+                    ;;
+                n|no|q|quit)
+                    warn "Aborted. Run claudito again and choose [l] to switch accounts."
+                    exit 1
+                    ;;
+                l|logout)
+                    info "Logging out..."
+                    echo 'claude auth logout' | run_in_container
+                    info "Logged out. Claude Code will ask you to sign in."
+                    break
+                    ;;
+                *)
+                    warn "Please answer y, n or l."
+                    ;;
+            esac
+        done
+    elif [[ "$LOGGED_IN" != "false" ]]; then
+        warn "Couldn't determine which Claude account is signed in; continuing."
+    fi
+fi
 
 # Run the container with security restrictions
 info "Starting Claude Code in container..."
