@@ -65,6 +65,50 @@ claudito --volume /extra/data:/data -- --help
 
 **Note:** The `--volume` flag is a claudito option and must come before any Claude Code arguments. Use `--` to explicitly separate claudito options from Claude Code arguments if needed.
 
+### Contexts (Separate Claude Accounts)
+
+Each context has its own home volume, so it has its own Claude login, settings and history. Use one per account. Contexts can run side by side in different terminals:
+
+```bash
+claudito --context work        # uses the volume claudito-home-work
+claudito --context personal    # uses the volume claudito-home-personal
+claudito                       # no context: the default volume claudito-home
+```
+
+You can also set `CLAUDITO_CONTEXT` instead of passing `--context`.
+
+### Toolchains
+
+A toolchain is a bash script in `~/toolchains/` (or `$CLAUDITO_TOOLCHAINS_DIR`). `claudito --toolchain NAME` builds an image from the claudito base image plus `~/toolchains/NAME`, then runs Claude in it. The image is rebuilt automatically when the script or the base image changes; otherwise it is reused. You can also set `CLAUDITO_TOOLCHAIN`. Toolchains and contexts combine freely:
+
+```bash
+claudito --context work --toolchain rust
+```
+
+The script runs with `bash -e` as the `claudito` user, which has passwordless `sudo` (e.g. for `sudo apt-get install -y ...`). **Install into `/opt/toolchain`, not `$HOME`**: the home volume is mounted over `/home/claudito` at runtime and hides anything the build put there. The build sets these variables to make that the default:
+
+| Variable | Value |
+|---|---|
+| `TOOLCHAIN_PREFIX` | `/opt/toolchain` (its `bin/` is on `PATH`) |
+| `CARGO_HOME` | `/opt/toolchain/cargo` (its `bin/` is on `PATH`) |
+| `RUSTUP_HOME` | `/opt/toolchain/rustup` |
+| `ELAN_HOME` | `/opt/toolchain/elan` (its `bin/` is on `PATH`) |
+
+Rust, `~/toolchains/rust`:
+
+```bash
+curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal
+```
+
+Lean, `~/toolchains/lean`:
+
+```bash
+curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+    | sh -s -- -y --no-modify-path --default-toolchain leanprover/lean4:stable
+```
+
+Anything downloaded into `/opt/toolchain` while Claude runs is lost when the session ends, because containers are removed on exit. That includes cargo's crate downloads and Lean toolchains elan fetches for a project's `lean-toolchain`. So install the toolchain versions your projects pin in the script itself. Build output (`target/`, `.lake/`) lives in your working directory and is kept.
+
 ## File Ownership
 
 Claudito runs the container with `--userns=keep-id:uid=1000,gid=1000`, which maps your host user to the `claudito` user (UID/GID 1000) inside the container. Files Claude creates in your working directory are owned by you on the host, whatever your host UID is.

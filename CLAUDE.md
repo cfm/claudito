@@ -31,6 +31,10 @@ The `claudito` script uses:
 1. **Working directory**: `$(pwd)` → `/src` in container (read-write bind mount)
 2. **Claude Code data**: Podman named volume `claudito-config` → `/home/claudito/.claude` (to persist authentication, project state, and todos)
 
+`--context NAME` (or `$CLAUDITO_CONTEXT`) switches the home volume to `claudito-home-NAME`, giving each context its own Claude login.
+
+`--toolchain NAME` (or `$CLAUDITO_TOOLCHAIN`) builds `localhost/claudito-toolchain-NAME:latest` from the base image plus the host script `~/toolchains/NAME` (`$CLAUDITO_TOOLCHAINS_DIR`), run as `claudito` during the build. Tools install under `/opt/toolchain` (`CARGO_HOME`, `RUSTUP_HOME`, `ELAN_HOME` point there) because the home volume hides anything under `/home/claudito`. The image's `claudito.toolchain.key` label holds sha256(script + base image ID); a mismatch triggers a rebuild.
+
 Using a named volume for configuration ensures reliable persistence across all platforms (especially Docker Desktop) and avoids file synchronization issues with bind mounts.
 
 ### Multi-Architecture Support

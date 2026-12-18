@@ -11,7 +11,13 @@ VERSION="0.1"
 IMAGE_NAME="docker.io/micahflee/claudito:latest"
 WORK_DIR="/src"
 CONTAINER_HOME_DIR="/home/claudito"
-VOLUME_NAME="claudito-home"
+# Home volume; a --context NAME uses "$VOLUME_PREFIX-NAME" instead
+VOLUME_PREFIX="claudito-home"
+# Toolchain scripts (--toolchain NAME runs $TOOLCHAINS_DIR/NAME) and the images
+# built from them
+TOOLCHAINS_DIR="${CLAUDITO_TOOLCHAINS_DIR:-$HOME/toolchains}"
+TOOLCHAIN_IMAGE_PREFIX="localhost/claudito-toolchain"
+TOOLCHAIN_KEY_LABEL="claudito.toolchain.key"
 # UID/GID of the claudito user inside the image. With --userns=keep-id your
 # host user is mapped to this UID/GID, so files written in the container are
 # owned by you on the host.
@@ -41,6 +47,8 @@ error() {
 # Parse claudito-specific arguments
 ADDITIONAL_VOLUMES=()
 CHECK_ACCOUNT=1
+CONTEXT="${CLAUDITO_CONTEXT:-}"
+TOOLCHAIN="${CLAUDITO_TOOLCHAIN:-}"
 CLAUDE_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -61,6 +69,15 @@ while [[ $# -gt 0 ]]; do
             CHECK_ACCOUNT=0
             shift
             ;;
+        # No short forms: -c and -t would swallow Claude Code's own flags
+        --context|--toolchain)
+            if [[ -z "$2" ]]; then
+                error "Error: $1 requires a NAME argument"
+                exit 1
+            fi
+            if [[ "$1" == --context ]]; then CONTEXT="$2"; else TOOLCHAIN="$2"; fi
+            shift 2
+            ;;
         --help|-h)
             echo "Claudito - Podman wrapper for Claude Code"
             echo ""
@@ -73,6 +90,11 @@ while [[ $# -gt 0 ]]; do
             echo "                          Mount additional volume (can be used multiple times)"
             echo "                          Example: --volume /host/data:/container/data:ro"
             echo "  -y, --yes               Skip the prompt confirming which Claude account is signed in"
+            echo "  --context NAME          Use the home volume ${VOLUME_PREFIX}-NAME (its own Claude login)"
+            echo "                          Default: \$CLAUDITO_CONTEXT, else ${VOLUME_PREFIX}"
+            echo "  --toolchain NAME        Run an image built from the base image plus the script"
+            echo "                          \$CLAUDITO_TOOLCHAINS_DIR/NAME (default ~/toolchains/NAME)"
+            echo "                          Default: \$CLAUDITO_TOOLCHAIN, else the base image"
             echo ""
             echo "All other arguments are passed to Claude Code in the container."
             exit 0
@@ -93,6 +115,32 @@ done
 
 # Display version
 info "Claudito version $VERSION"
+
+# Validate context and toolchain names (they become volume and image names)
+NAME_RE='^[A-Za-z0-9][A-Za-z0-9_.-]*$'
+for pair in "context:$CONTEXT" "toolchain:$TOOLCHAIN"; do
+    kind="${pair%%:*}"
+    name="${pair#*:}"
+    if [[ -n "$name" && ! "$name" =~ $NAME_RE ]]; then
+        error "Invalid $kind name '$name': use letters, digits, '.', '_' and '-', starting with a letter or digit"
+        exit 1
+    fi
+done
+
+if [[ -n "$CONTEXT" ]]; then
+    VOLUME_NAME="$VOLUME_PREFIX-$CONTEXT"
+    info "Context: $CONTEXT (volume $VOLUME_NAME)"
+else
+    VOLUME_NAME="$VOLUME_PREFIX"
+fi
+
+if [[ -n "$TOOLCHAIN" ]]; then
+    TOOLCHAIN_SCRIPT="$TOOLCHAINS_DIR/$TOOLCHAIN"
+    if [[ ! -f "$TOOLCHAIN_SCRIPT" || ! -r "$TOOLCHAIN_SCRIPT" ]]; then
+        error "Toolchain script not found or not readable: $TOOLCHAIN_SCRIPT"
+        exit 1
+    fi
+fi
 
 # Check if Podman is installed
 if ! command -v podman &> /dev/null; then
@@ -175,6 +223,54 @@ CHECK_ACCOUNT
     fi
 fi
 
+# Build (or reuse) the toolchain image: the base image plus the toolchain
+# script. It is rebuilt whenever the script or the base image changes, tracked
+# through a hash stored in an image label.
+RUN_IMAGE="$IMAGE_NAME"
+if [[ -n "$TOOLCHAIN" ]]; then
+    sha256() {
+        if command -v sha256sum &> /dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1
+    }
+
+    TOOLCHAIN_IMAGE="$TOOLCHAIN_IMAGE_PREFIX-$TOOLCHAIN:latest"
+    BASE_ID="$(podman image inspect --format '{{.Id}}' "$IMAGE_NAME")"
+    KEY="$( { cat "$TOOLCHAIN_SCRIPT"; echo; echo "$BASE_ID"; } | sha256 )"
+    CURRENT_KEY="$(podman image inspect --format "{{ index .Labels \"$TOOLCHAIN_KEY_LABEL\" }}" "$TOOLCHAIN_IMAGE" 2> /dev/null || true)"
+
+    if [[ "$KEY" == "$CURRENT_KEY" ]]; then
+        info "Toolchain: $TOOLCHAIN (image up to date)"
+    else
+        info "Toolchain: $TOOLCHAIN (building $TOOLCHAIN_IMAGE from $TOOLCHAIN_SCRIPT)..."
+        BUILD_DIR="$(mktemp -d)"
+        trap 'rm -rf "$BUILD_DIR"' EXIT
+        cp "$TOOLCHAIN_SCRIPT" "$BUILD_DIR/toolchain.sh"
+        # Tools install under /opt/toolchain, not $HOME: the home volume is
+        # mounted over /home/claudito at runtime and would hide them. It is
+        # owned by claudito so cargo/lake can write caches there at runtime.
+        cat > "$BUILD_DIR/Containerfile" <<CONTAINERFILE
+FROM $BASE_ID
+USER root
+RUN mkdir -p /opt/toolchain/bin && chown -R claudito:claudito /opt/toolchain
+USER claudito
+ENV TOOLCHAIN_PREFIX=/opt/toolchain \\
+    CARGO_HOME=/opt/toolchain/cargo \\
+    RUSTUP_HOME=/opt/toolchain/rustup \\
+    ELAN_HOME=/opt/toolchain/elan
+ENV PATH=/opt/toolchain/bin:/opt/toolchain/cargo/bin:/opt/toolchain/elan/bin:\$PATH
+COPY --chown=claudito:claudito toolchain.sh /tmp/toolchain.sh
+RUN bash -e /tmp/toolchain.sh && rm /tmp/toolchain.sh
+LABEL $TOOLCHAIN_KEY_LABEL=$KEY
+CONTAINERFILE
+        if ! podman build --pull=never -t "$TOOLCHAIN_IMAGE" "$BUILD_DIR"; then
+            error "Building toolchain '$TOOLCHAIN' failed (see the output above)"
+            exit 1
+        fi
+        rm -rf "$BUILD_DIR"
+        trap - EXIT
+    fi
+    RUN_IMAGE="$TOOLCHAIN_IMAGE"
+fi
+
 # Run the container with security restrictions
 info "Starting Claude Code in container..."
 exec podman run \
@@ -192,5 +288,5 @@ exec podman run \
     -v "$VOLUME_NAME:$CONTAINER_HOME_DIR" \
     "${ADDITIONAL_VOLUMES[@]}" \
     -w "$WORK_DIR" \
-    "$IMAGE_NAME" \
+    "$RUN_IMAGE" \
     "${CLAUDE_ARGS[@]}"
